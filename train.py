@@ -12,18 +12,7 @@ from torch.distributed.fsdp import fully_shard, MixedPrecisionPolicy
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torchao.optim import AdamW8bit
 from dataclasses import dataclass
-from helpers import (
-    get_optimizer_groups, 
-    get_dataloader, 
-    estimate_loss, 
-    load_checkpoint, 
-    save_checkpoint, 
-    save_full_model, 
-    get_varlen_args, 
-    audit_local_parameters,
-    get_lr, 
-    set_seed
-    )
+import helpers as h
 from model import GPT, GPTConfig
 
 torch._dynamo.config.optimize_ddp = False
@@ -35,21 +24,23 @@ warnings.filterwarnings("ignore", category=UserWarning)
 # CHECK ALL PARAMS BETWEEN THESE LINES ARE CORRECT BEFORE TRAINING
 # MODEL HYPERPARAMS ARE AT THE TOP OF "model.py"
 
-data_folder = "datasets/fineweb_t2"
-block_size = 4096
-map_step_size = block_size
-train_dataset_path = f"{data_folder}/shards/s0.bin"
-val_dataset_path = f"{data_folder}/shards/val.bin"
-train_map_path = f"{data_folder}/{block_size}b_{map_step_size}s_maps/s0_map0.bin"
-val_map_path = f"{data_folder}/{block_size}b_{map_step_size}s_maps/val_map0.bin"
-
-#data_folder = "datasets/ift_t1"
-#block_size = 1024
-#map_step_size = block_size
-#train_dataset_path = f"{data_folder}/packed_train_1024.bin"
-#val_dataset_path = f"{data_folder}/packed_test_1024.bin"
-#train_map_path = f"{data_folder}/packed_train_map0-{block_size}block-{map_step_size}step.bin"
-#val_map_path = f"{data_folder}/packed_test_map0-{block_size}block-{map_step_size}step.bin"
+ift = 0
+if ift:
+    data_folder = "datasets/ift_t1"                                                             
+    block_size = 1024                                                                           
+    map_step_size = block_size                                                                  
+    train_dataset_path = f"{data_folder}/packed_train_{block_size}.bin"                                 
+    val_dataset_path = f"{data_folder}/packed_test_{block_size}.bin"                                    
+    train_map_path = f"{data_folder}/packed_train_map0-{block_size}block-{map_step_size}step.bin"
+    val_map_path = f"{data_folder}/packed_test_map0-{block_size}block-{map_step_size}step.bin"
+else:
+    data_folder = "datasets/fineweb_t2"
+    block_size = 4096
+    map_step_size = block_size
+    train_dataset_path = f"{data_folder}/shards/s0.bin"
+    val_dataset_path = f"{data_folder}/shards/val.bin"
+    train_map_path = f"{data_folder}/{block_size}b_{map_step_size}s_maps/s0_map0.bin"
+    val_map_path = f"{data_folder}/{block_size}b_{map_step_size}s_maps/val_map0.bin"
 
 load = 0 # load model from checkpoint?
 save = 0  # save model?
@@ -57,11 +48,7 @@ log = 0  # log run with wandb?
 load_model_number = "0" # the model number signifies which model it is
 save_model_number = "0"
 resume_step = "5"
-abreviation = "test" # abreviation should be unique to the dataset and training session
-load_path = f'checkpoints/m{load_model_number}/model{load_model_number}_{abreviation}{resume_step}'
-save_folder = f'checkpoints/m{save_model_number}'
-save_path = f'{save_folder}/model{save_model_number}_{abreviation}'
-log_file = f'loss_curves/model{save_model_number}_{abreviation}_data.csv'
+run_label = "test" # label should be unique to the dataset and training session
 
 use_fsdp = 1  # if model too big for one gpu toggle fsdp on to use multiple gpus, if false will use DDP if multiple gpus are available
 compile = 0 # use PyTorch 2.0 to compile the model to be faster
@@ -71,7 +58,6 @@ accumulation_steps = 128
 
 save_steps = 5  # how many optimization steps between eval and saving model and data
 log_steps = 5
-assert save_steps % log_steps == 0, "save_steps must be a multiple of log_steps for consistent logging and checkpointing"
 
 # special tokens
 end_text_id = 0
@@ -107,6 +93,8 @@ dtype = torch.bfloat16 # use bfloat16 if amphere archetecture or newer (30 serie
 
 # END HYPERPARAMS
 #----------------------------------------------------------------------------------------------------
+assert save_steps % log_steps == 0, "save_steps must be a multiple of log_steps for consistent logging and checkpointing"
+
 distributed = int(os.environ.get("WORLD_SIZE", -1)) > 1  # is this a distributed run?
 if distributed:
     dist.init_process_group(backend)
@@ -133,8 +121,13 @@ if master_process:
     print("\n--INITIALIZE/LOAD--")
 if distributed: dist.barrier(device_ids=[local_rank])
 
+load_path = f'checkpoints/m{load_model_number}/model{load_model_number}_{run_label}{resume_step}'
+save_folder = f'checkpoints/m{save_model_number}'
+save_path = f'{save_folder}/model{save_model_number}_{run_label}'
+log_file = f'loss_curves/model{save_model_number}_{run_label}_data.csv'
+
 #-----------------------------------------------------------------------------------------------------------
-set_seed()
+h.set_seed()
 if fsdp:
     m = GPT(GPTConfig())
 else:
@@ -151,7 +144,7 @@ elif fsdp:
         fully_shard(block, mp_policy=mp_policy)
     fully_shard(m, mp_policy=mp_policy)
 
-optim_groups = get_optimizer_groups(m, weight_decay)
+optim_groups = h.get_optimizer_groups(m, weight_decay)
 optim = AdamW8bit(optim_groups, lr=learning_rate, weight_decay=weight_decay, betas=(beta1, beta2))
 
 if load:
@@ -161,7 +154,7 @@ if load:
         path = f"{load_path}.pt"
 
     if os.path.exists(path):
-        optim_step, data_pos = load_checkpoint(path, m, optim, fsdp=fsdp, local_rank=local_rank)
+        optim_step, data_pos = h.load_checkpoint(path, m, optim, fsdp=fsdp, local_rank=local_rank)
         print(f"Rank {local_rank} loaded succesfuly from (step: {optim_step}, data_pos: {data_pos})")
     else:
         print(f"No checkpoint found at {path}.")
@@ -170,12 +163,12 @@ if compile:
     m = torch.compile(m)
 
 if fsdp:
-    param_count = audit_local_parameters(m, local_rank)
+    param_count = h.audit_local_parameters(m, local_rank)
 else:
     param_count = sum(p.numel() for p in m.parameters())
     print(f"Rank {local_rank} total parameters: {param_count:,}")
 
-lr = get_lr(optim_step, warmup_iters, lr_decay_iters, learning_rate, min_lr) if decay_lr else learning_rate
+lr = h.get_lr(optim_step, warmup_iters, lr_decay_iters, learning_rate, min_lr) if decay_lr else learning_rate
 for param_group in optim.param_groups:
     param_group['lr'].fill_(lr)
 
@@ -194,8 +187,8 @@ class DataConfig:
     num_replicas:  int = world_size
     rank:          int = local_rank
 
-train_loader = get_dataloader(train_dataset_path, train_map_path, DataConfig(), start_pos=data_pos)
-val_loader = get_dataloader(val_dataset_path, val_map_path, DataConfig())
+train_loader = h.get_dataloader(train_dataset_path, train_map_path, DataConfig(), start_pos=data_pos)
+val_loader = h.get_dataloader(val_dataset_path, val_map_path, DataConfig())
 
 
 if master_process: print("\n--TRAINING LOOP--")
@@ -205,16 +198,14 @@ if distributed: dist.barrier(device_ids=[local_rank])
 #-----------------------------------------------------------------------------------------------------------
 try:
     if master_process: print(f"{time.localtime().tm_hour:02}:{time.localtime().tm_min:02}:{time.localtime().tm_sec:02}")
-    val_loss = estimate_loss(m, val_loader, end_text_id, device, dtype, world_size)   # estimate a base loss before training session
+    val_loss = h.estimate_loss(m, val_loader, end_text_id, device, dtype, world_size)   # estimate a base loss before training session
     if master_process: 
         print(f"\n(step: {optim_step}, data_pos: {data_pos}), Val Loss: {val_loss:.4f}")
         print(f"{time.localtime().tm_hour:02}:{time.localtime().tm_min:02}:{time.localtime().tm_sec:02}")
 
     if log and master_process:
-        run = wandb.init(
-            entity="laluriinc", 
-            project="gpt-dt", 
-            name=f"model{save_model_number}_{abreviation}", 
+        run = wandb.init(entity="laluriinc", project="gpt-dt", 
+            name=f"model{save_model_number}_{run_label}", 
             settings=wandb.Settings(console="off"),
             config={
                 "model": {
@@ -246,11 +237,7 @@ try:
                     "block_size": block_size,
                     "tokens_per_step": tokens_per_step
                     },
-                "system": {
-                    "fsdp": fsdp,
-                    "ddp": ddp,
-                    "dtype": str(dtype)
-                    },
+                "system": {"fsdp": fsdp, "ddp": ddp, "dtype": str(dtype)},
                 "tokens": {
                     "end_text_id": end_text_id,
                     "system_id": system_id,
@@ -282,7 +269,7 @@ try:
     for batch_idx, (x, y) in enumerate(train_loader):
         x, y = x.to(device), y.to(device)
 
-        varlen_args = get_varlen_args(x, end_text_id)
+        varlen_args = h.get_varlen_args(x, end_text_id)
 
         # Determine if we need to block synchronization for gradient accumulation
         is_accumulating = (batch_idx + 1) % accumulation_steps != 0
@@ -309,7 +296,7 @@ try:
             optim.zero_grad(set_to_none=True)
             optim_step += 1
 
-            lr = get_lr(optim_step, warmup_iters, lr_decay_iters, learning_rate, min_lr) if decay_lr else learning_rate
+            lr = h.get_lr(optim_step, warmup_iters, lr_decay_iters, learning_rate, min_lr) if decay_lr else learning_rate
             for param_group in optim.param_groups:
                 param_group['lr'].fill_(lr)
 
@@ -341,7 +328,7 @@ try:
                 train_time_sec = train_start_event.elapsed_time(train_end_event) / 1000.0
 
                 tic = time.perf_counter()
-                val_loss = estimate_loss(m, val_loader, end_text_id, device, dtype, world_size)
+                val_loss = h.estimate_loss(m, val_loader, end_text_id, device, dtype, world_size)
                 torch.cuda.synchronize()
                 eval_time_sec = time.perf_counter() - tic
                 torch.cuda.empty_cache()
@@ -354,10 +341,10 @@ try:
                     print(f"Learning rate: {optim.param_groups[0]['lr']:.8e}")
 
                 if save:
-                    save_checkpoint(optim_step, data_pos, m, optim, save_path, fsdp, local_rank, master_process)
+                    h.save_checkpoint(optim_step, data_pos, m, optim, save_path, fsdp, local_rank, master_process)
 
                     if fsdp and optim_step % (save_steps * 5) == 0:
-                        save_full_model(m, save_path, optim_step, local_rank)
+                        h.save_full_model(m, save_path, optim_step, local_rank)
                         
                     if master_process:
                         del_step = optim_step - (save_steps * 3)
@@ -389,9 +376,9 @@ except Exception as e:
     os._exit(1)
 finally:
     if save:
-        save_checkpoint(optim_step, data_pos, m, optim, save_path, fsdp, local_rank, master_process)
+        h.save_checkpoint(optim_step, data_pos, m, optim, save_path, fsdp, local_rank, master_process)
         if fsdp: 
-            save_full_model(m, save_path, optim_step, local_rank)
+            h.save_full_model(m, save_path, optim_step, local_rank)
 
     if log and master_process: 
         run.finish()

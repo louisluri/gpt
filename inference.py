@@ -1,17 +1,18 @@
 import torch
 from tokenizers import Tokenizer
 import gc
-from model import GPT, GPTConfig
+from olds.model_old import GPT, GPTConfig
 
 device = torch.device("cuda:1") if torch.cuda.is_available() else torch.device("cpu")
 print(f"Running inference on: {device}")
 
-tokenizer_file = "tokenizer/tokenizer_02.json"
+tokenizer_file = "tokenizer/tokenizer_01.json"
 model_id = "02"
 model_step = "42300"
-data_abreviation = "pre"
-load_path = f'checkpoints/m{model_id}/model{model_id}_{data_abreviation}{model_step}.pt'
+run_label = "pre"
+load_path = f'checkpoints/m{model_id}/model{model_id}_{run_label}{model_step}.pt'
 
+text_complete = 1
 dtype = torch.bfloat16
 max_new_tokens = 512
 rep_pen = 1.1
@@ -23,7 +24,6 @@ context_len = 8192
 
 tokenizer = Tokenizer.from_file(tokenizer_file)
 
-# LOAD a model from checkpoint
 m = GPT(GPTConfig()).to(device).to(dtype)
 checkpoint = torch.load(load_path, map_location='cpu', weights_only=False)
 m.load_state_dict(checkpoint['model'])
@@ -37,7 +37,6 @@ del checkpoint
 gc.collect()
 torch.cuda.empty_cache()
 
-text_complete = 1
 if text_complete:
     # Text completion
     prompts = [

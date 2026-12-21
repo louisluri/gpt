@@ -15,8 +15,9 @@ class GPTConfig:
     vocab_size:  int = 32768
     n_embed:     int = n_embed
     n_hidden:    int = n_hidden
-    n_head:      int = 16
-    n_layer:     int = 22
+    n_head:      int = 32
+    n_group:     int = 4
+    n_layer:     int = 21
     dropout:   float = 0.0
     bias:       bool = False
     end_text_id: int = 0
@@ -189,12 +190,8 @@ class GPT(nn.Module):
         self.apply(self._init_weights)
 
     def _init_weights(self, module):
-        """Meant to be used with `gpt.apply(gpt._init_weights)`."""
-        # GPT-NeoX  https://arxiv.org/pdf/2204.06745.pdf
         if isinstance(module, nn.Embedding):
             nn.init.normal_(module.weight, mean=0.0, std=math.sqrt(2.0 / 5 / self.config.n_embed))
-            # RWKV: set it to 1e-4
-            # torch.nn.init.uniform_(module.weight,  -1e-4, 1e-4)
         elif isinstance(module, nn.Linear):
             if hasattr(module, 'scale_init'):
                 nn.init.normal_(module.weight, mean=0.0, std=1 / math.sqrt(self.config.n_embed)  /  self.config.n_layer)
